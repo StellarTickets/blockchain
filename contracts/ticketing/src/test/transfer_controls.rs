@@ -153,3 +153,29 @@ fn transfer_batch_is_rejected_for_a_cancelled_event() {
         assert_eq!(client.owner_of(&id), owner);
     }
 }
+
+// ── Issue #574: the freeze blocks single and batch transfers alike ───────────
+
+#[test]
+fn transfer_freeze_blocks_single_and_batch_transfers_alike() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1); // starts_at 10_000, freeze 100
+    let owner = Address::generate(&env);
+    let to = Address::generate(&env);
+    let ids = two_tickets(&env, &client, &organizer, &owner);
+    let single_id = ids.get(0).unwrap();
+
+    // Inside the freeze window both entry points refuse with the same error.
+    env.ledger().set_timestamp(9_900);
+    assert_eq!(
+        client.try_transfer_ticket(&owner, &single_id, &to),
+        Err(Ok(Error::TransfersFrozen))
+    );
+    assert_eq!(
+        client.try_transfer_batch(&owner, &ids, &to),
+        Err(Ok(Error::TransfersFrozen))
+    );
+    for id in ids.iter() {
+        assert_eq!(client.owner_of(&id), owner);
+    }
+}
