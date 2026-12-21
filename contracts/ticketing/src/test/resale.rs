@@ -1176,3 +1176,49 @@ fn resale_funds_return_to_zero_after_matching_release() {
         );
     });
 }
+
+/// Revoking a listed ticket with a live bid would strand its auction and escrowed
+/// bid (issue #686). The bid is binding, so revocation is rejected and the
+/// auction and escrow stay intact.
+#[test]
+fn revoke_with_refund_rejects_a_listed_ticket_with_a_bid() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 600);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.start_auction(&seller, &ticket_id, &500, &5_000);
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    assert_eq!(
+        client.try_revoke_with_refund(&organizer, &ticket_id, &true),
+        Err(Ok(Error::AuctionHasBids))
+    );
+
+    let auction = client.get_auction(&ticket_id);
+    assert_eq!(auction.highest_bidder, Some(bidder.clone()));
+    assert_eq!(auction.highest_bid, 600);
+    assert_eq!(token.balance(&client.address), 600);
+    assert_eq!(token.balance(&bidder), 0);
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Resale);
+}
+
+/// An auction without bids is withdrawn with the revocation, as `cancel_resale`
+/// would withdraw it, so no auction record is left behind (issue #686).
+#[test]
+fn revoke_with_refund_removes_an_auction_without_bids() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.start_auction(&seller, &ticket_id, &500, &5_000);
+
+    client.revoke_with_refund(&organizer, &ticket_id, &false);
+
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Revoked);
+    assert_eq!(
+        client.try_get_auction(&ticket_id),
+        Err(Ok(Error::AuctionNotFound))
+    );
+}

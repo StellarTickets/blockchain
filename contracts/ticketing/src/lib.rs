@@ -2077,6 +2077,8 @@ impl TicketingContract {
     /// # Errors
     ///
     /// Returns `Error::Revoked` if the ticket has already been revoked.
+    /// Returns `Error::AuctionHasBids` if the ticket is listed for resale and its
+    /// auction has bids (issue #686). A listing without bids is withdrawn.
     pub fn revoke_with_refund(
         env: Env,
         organizer: Address,
@@ -3556,6 +3558,23 @@ impl TicketingContract {
         let mut ticket = Self::get_ticket_inner(env, ticket_id)?;
         let mut event = Self::require_organizer(env, ticket.event_id, organizer)?;
         Self::require_not_terminal(&ticket)?;
+        // Issue #686: withdraw a resale listing the way `cancel_resale` does. An
+        // auction with bids is binding and blocks revocation, so escrowed bids
+        // are not orphaned; one without bids is removed with the listing.
+        if ticket.status == TicketStatus::Resale {
+            if let Some(auction) = env
+                .storage()
+                .persistent()
+                .get::<_, Auction>(&DataKey::Auction(ticket_id))
+            {
+                if auction.highest_bidder.is_some() {
+                    return Err(Error::AuctionHasBids);
+                }
+                env.storage()
+                    .persistent()
+                    .remove(&DataKey::Auction(ticket_id));
+            }
+        }
         // --- effects: settle ticket state before any untrusted external call (issue #753). ---
         ticket.status = TicketStatus::Revoked;
         Self::retire_ticket(env, ticket.event_id);

@@ -17,6 +17,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/).
   (issue #510).
 
 ### Fixed
+- `revoke_with_refund` no longer orphans a resale auction. A ticket
+  whose auction has bids cannot be revoked (`AuctionHasBids`), and a listing
+  without bids is withdrawn with the revocation (issue #686).
 - Resolve a duplicate error discriminant: `ZoneNotAllowed` moves from `61`
   to `66`, since `61` was already `GiftClaimAlreadyExists`. The crate could
   not compile with both.
