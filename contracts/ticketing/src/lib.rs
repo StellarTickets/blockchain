@@ -2204,6 +2204,9 @@ impl TicketingContract {
         env.storage()
             .persistent()
             .remove(&DataKey::TicketValidity(ticket_id));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerHistory(ticket_id));
         Self::remove_gift_claim(&env, ticket_id);
         TicketBurned {
             ticket_id,

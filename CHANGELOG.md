@@ -17,6 +17,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/).
   (issue #510).
 
 ### Fixed
+- `burn_used_ticket` also removes the ticket's owner history (issue #688).
 - `revoke_with_refund` no longer orphans a resale auction. A ticket
   whose auction has bids cannot be revoked (`AuctionHasBids`), and a listing
   without bids is withdrawn with the revocation (issue #686).

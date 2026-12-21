@@ -235,3 +235,48 @@ fn burn_measures_retention_from_ends_at_for_multi_day_event() {
         Err(Ok(Error::TicketNotFound))
     );
 }
+
+/// Burning a used ticket also removes its owner history entry (issue #688).
+#[test]
+fn burn_removes_the_owner_history_entry() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &first, 1_000);
+    client.transfer_ticket(&first, &ticket_id, &second);
+    client.check_in(&organizer, &ticket_id);
+    assert_eq!(client.owner_history(&ticket_id).len(), 1);
+    set_time_after_retention(&env);
+
+    client.burn_used_ticket(&organizer, &ticket_id);
+
+    let key = DataKey::OwnerHistory(ticket_id);
+    assert!(!env.as_contract(&client.address, || env.storage().persistent().has(&key)));
+}
+
+/// Burning one ticket leaves the owner history of other tickets alone (issue #688).
+#[test]
+fn burn_leaves_other_tickets_owner_history_untouched() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    let third = Address::generate(&env);
+    let burned = issue_sample_ticket(&env, &client, &organizer, 1, &first, 1_000);
+    let kept = issue_sample_ticket(&env, &client, &organizer, 1, &first, 1_000);
+    client.transfer_ticket(&first, &burned, &second);
+    client.transfer_ticket(&first, &kept, &third);
+    client.check_in(&organizer, &burned);
+    set_time_after_retention(&env);
+
+    client.burn_used_ticket(&organizer, &burned);
+
+    assert_eq!(client.owner_history(&kept).len(), 1);
+    assert_eq!(client.owner_history(&kept).get(0), Some(first.clone()));
+    let kept_key = DataKey::OwnerHistory(kept);
+    assert!(env.as_contract(&client.address, || env
+        .storage()
+        .persistent()
+        .has(&kept_key)));
+}
