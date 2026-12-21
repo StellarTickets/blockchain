@@ -160,3 +160,103 @@ fn refund_primary_succeeds_within_window() {
     client.refund_primary(&buyer, &ticket_id);
     assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Refunded);
 }
+
+/// Refund behaviour for a normal primary purchase is unchanged after removing
+/// the duplicate terminal-status check (issue #687): the buyer gets the full
+/// price back and the ticket is marked refunded.
+#[test]
+fn refund_primary_returns_the_full_price_to_the_buyer() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+    assert_eq!(token.balance(&buyer), 1_000);
+
+    client.refund_primary(&buyer, &ticket_id);
+
+    assert_eq!(token.balance(&buyer), 2_000);
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Refunded);
+}
+
+/// A checked-in ticket is terminal, so it cannot be refunded (issue #687).
+#[test]
+fn refund_primary_rejects_a_used_ticket() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+    client.check_in(&organizer, &ticket_id);
+
+    assert_eq!(
+        client.try_refund_primary(&buyer, &ticket_id),
+        Err(Ok(Error::AlreadyUsed))
+    );
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Used);
+}
+
+/// A revoked ticket is terminal, so it cannot be refunded (issue #687).
+#[test]
+fn refund_primary_rejects_a_revoked_ticket() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+    client.revoke_ticket(&organizer, &ticket_id);
+
+    assert_eq!(
+        client.try_refund_primary(&buyer, &ticket_id),
+        Err(Ok(Error::Revoked))
+    );
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Revoked);
+}
+
+/// A second refund of the same ticket is rejected as already refunded (issue #687).
+#[test]
+fn refund_primary_rejects_a_second_refund() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+    client.refund_primary(&buyer, &ticket_id);
+
+    assert_eq!(
+        client.try_refund_primary(&buyer, &ticket_id),
+        Err(Ok(Error::AlreadyRefunded))
+    );
+}

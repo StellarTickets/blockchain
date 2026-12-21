@@ -4992,10 +4992,6 @@ impl TicketingContract {
         // The auction holds bids in escrow and would settle against a refunded ticket.
         Self::ensure_no_auction(&env, ticket_id)?;
 
-        // Issue #440: Require the listing to be cancelled first if the ticket
-        // is listed for resale (which includes open offers).
-        Self::require_not_terminal(&ticket)?;
-
         let mut event = Self::get_event_inner(&env, ticket.event_id)?;
         if let Some(refund_window) = event.refund_window_seconds {
             let refund_deadline = ticket.purchased_at.saturating_add(refund_window);
