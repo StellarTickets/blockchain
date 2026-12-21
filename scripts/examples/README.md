@@ -44,6 +44,7 @@ Environment variables:
 | `EVENT_ID`         | optional, defaults to `1`                                     |
 | `ORGANIZER_SECRET` | optional; without it a funded testnet identity is generated   |
 | `SOROBAN_RPC_URL`  | optional, defaults to the public testnet RPC                  |
+| 
 
 The script mints one ticket with `issue_ticket` (signed by the organizer,
 submitted to the network) and then reads it back with a simulated
