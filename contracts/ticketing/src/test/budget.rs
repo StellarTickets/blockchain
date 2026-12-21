@@ -160,3 +160,56 @@ fn buy_resale_stays_under_cost_thresholds() {
     assert_eq!(token.balance(&organizer), 55);
     assert_budget_under_thresholds(&env);
 }
+
+const AUCTION_END_FOR_BUDGET: u64 = 5_000;
+
+#[test]
+fn place_bid_stays_under_cost_thresholds() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.start_auction(&seller, &ticket_id, &500, &AUCTION_END_FOR_BUDGET);
+
+    // Measured in the native test env: cpu 576_727, memory 251_841.
+    client.place_bid(&bidder, &ticket_id, &600);
+    assert_budget_under_thresholds(&env);
+}
+
+#[test]
+fn settle_auction_stays_under_cost_thresholds() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.start_auction(&seller, &ticket_id, &500, &AUCTION_END_FOR_BUDGET);
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    env.ledger().set_timestamp(AUCTION_END_FOR_BUDGET);
+    // Measured in the native test env: cpu 1_328_959, memory 440_851.
+    client.settle_auction(&ticket_id);
+    // Read the budget before any other contract call, since each top-level call resets it.
+    assert_budget_under_thresholds(&env);
+    assert_eq!(client.owner_of(&ticket_id), bidder);
+}
+
+#[test]
+fn accept_offer_stays_under_cost_thresholds() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    mint_tokens(&token_asset, &buyer, 900);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.list_for_resale(&seller, &ticket_id, &1_000, &None);
+    client.make_offer(&buyer, &ticket_id, &900);
+
+    // Measured in the native test env: cpu 1_442_267, memory 474_735.
+    client.accept_offer(&seller, &ticket_id, &buyer);
+    assert_budget_under_thresholds(&env);
+    assert_eq!(client.owner_of(&ticket_id), buyer);
+}
