@@ -693,3 +693,87 @@ fn set_platform_fee_requires_auth() {
         client.try_set_platform_fee(&admin, &250, &250, &platform)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Read-only entry points: no authorization required (Issue #573)
+// ---------------------------------------------------------------------------
+//
+// These functions only read storage, so an unsigned caller must get the
+// answer. Each test writes state under `mock_all_auths()`, then clears the
+// mocks and makes the read. A plain client call panics if the function asks
+// for a signature, and `env.auths()` must stay empty.
+
+macro_rules! read_without_auth {
+    ($env:expr, $call:expr) => {{
+        $env.mock_auths(&[]);
+        let value = $call;
+        assert!(
+            $env.auths().is_empty(),
+            "a read-only call must not record any authorization"
+        );
+        value
+    }};
+}
+
+#[test]
+fn tier_perks_requires_no_auth() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let mut perks = Vec::new(&env);
+    perks.push_back(s(&env, "lounge"));
+    client.set_tier_perks(&organizer, &1, &s(&env, "VIP"), &perks);
+
+    let read = read_without_auth!(env, client.tier_perks(&1, &s(&env, "VIP")));
+    assert_eq!(read, perks);
+}
+
+#[test]
+fn event_metadata_requires_no_auth() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    client.set_event_metadata(&organizer, &1, &s(&env, "genre"), &s(&env, "rock"));
+
+    let read = read_without_auth!(env, client.event_metadata(&1));
+    assert_eq!(read.get(s(&env, "genre")), Some(s(&env, "rock")));
+}
+
+#[test]
+fn ticket_validity_requires_no_auth() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let owner = Address::generate(&env);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &owner, 1_000);
+    client.set_ticket_validity(&organizer, &ticket_id, &Some(9_000), &Some(20_000));
+
+    let read = read_without_auth!(env, client.ticket_validity(&ticket_id));
+    assert_eq!(read, (Some(9_000), Some(20_000)));
+}
+
+#[test]
+fn get_offer_requires_no_auth() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    mint_tokens(&token_asset, &buyer, 900);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.list_for_resale(&seller, &ticket_id, &1_000, &None);
+    client.make_offer(&buyer, &ticket_id, &900);
+
+    let offer = read_without_auth!(env, client.get_offer(&ticket_id, &buyer));
+    assert_eq!(offer.amount, 900);
+    assert_eq!(offer.seller, seller);
+}
+
+#[test]
+fn get_auction_requires_no_auth() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.start_auction(&seller, &ticket_id, &500, &5_000);
+
+    let auction = read_without_auth!(env, client.get_auction(&ticket_id));
+    assert_eq!(auction.reserve_price, 500);
+    assert_eq!(auction.ends_at, 5_000);
+}
