@@ -213,3 +213,48 @@ fn accept_offer_stays_under_cost_thresholds() {
     assert_budget_under_thresholds(&env);
     assert_eq!(client.owner_of(&ticket_id), buyer);
 }
+
+// Issue #572: worst-case resale. The split list is filled to the contract's
+// own `MAX_ROYALTY_SPLITS` bound, with shares that add up to the event's
+// `royalty_bps`, so `buy_resale` pays every recipient on one call.
+#[test]
+fn buy_resale_with_max_royalty_splits_stays_under_cost_thresholds() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1); // royalty_bps = 500
+    let event_royalty_bps: u32 = 500;
+    let recipient_count = MAX_ROYALTY_SPLITS;
+    let share = event_royalty_bps / recipient_count;
+
+    let mut splits: Vec<(Address, u32)> = Vec::new(&env);
+    let mut recipients: Vec<Address> = Vec::new(&env);
+    for i in 0..recipient_count {
+        let recipient = Address::generate(&env);
+        let bps = if i + 1 == recipient_count {
+            event_royalty_bps - share * (recipient_count - 1)
+        } else {
+            share
+        };
+        splits.push_back((recipient.clone(), bps));
+        recipients.push_back(recipient);
+    }
+    client.set_royalty_splits(&organizer, &1, &Some(splits));
+
+    let seller = Address::generate(&env);
+    let buyer = Address::generate(&env);
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &seller, 1_000);
+    client.list_for_resale(&seller, &ticket_id, &1_100i128, &None);
+    token_asset.mint(&buyer, &10_000i128);
+
+    // Measured in the native test env: cpu 2_864_298, memory 797_950.
+    client.buy_resale(&buyer, &ticket_id);
+    // Read the budget before any other contract call, since each top-level call resets it.
+    assert_budget_under_thresholds(&env);
+
+    // 5% of the 1_100 resale price is 55, shared across every recipient.
+    let mut paid_to_splits: i128 = 0;
+    for recipient in recipients.iter() {
+        paid_to_splits += token.balance(&recipient);
+    }
+    assert_eq!(paid_to_splits, 55);
+    assert_eq!(token.balance(&organizer), 0);
+}
