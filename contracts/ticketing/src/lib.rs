@@ -5075,8 +5075,18 @@ impl TicketingContract {
         if members.len() > MAX_BATCH_SIZE {
             return Err(Error::BatchTooLarge);
         }
-        let count = members.len();
+        // Issue #690: dedupe the batch, keeping the first occurrence, so each
+        // member is written once and the event reports the unique count.
+        let mut seen = soroban_sdk::Map::<Address, ()>::new(&env);
+        let mut unique: Vec<Address> = Vec::new(&env);
         for member in members.iter() {
+            if !seen.contains_key(member.clone()) {
+                seen.set(member.clone(), ());
+                unique.push_back(member);
+            }
+        }
+        let count = unique.len();
+        for member in unique.iter() {
             let key = DataKey::AllowlistMember(event_id, member);
             env.storage().persistent().set(&key, &true);
             env.storage()
