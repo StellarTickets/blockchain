@@ -153,15 +153,17 @@ fn burn_removes_the_metadata_uri_with_the_ticket() {
 }
 
 #[test]
-fn burn_leaves_issuance_counters_unchanged() {
+fn burn_retires_active_supply_but_keeps_lifetime_issuance_counters() {
     let (env, client, _token, _token_asset, _admin, organizer) = setup();
     let (_owner, ticket_id) = used_ticket(&env, &client, &organizer);
+    assert_eq!(client.active_supply(&1), 1);
     set_time_after_retention(&env);
 
     client.burn_used_ticket(&organizer, &ticket_id);
 
     assert_eq!(client.get_event(&1).tickets_issued, 1);
     assert_eq!(client.total_tickets(), 1);
+    assert_eq!(client.active_supply(&1), 0);
 }
 
 #[test]
