@@ -2160,8 +2160,8 @@ impl TicketingContract {
     /// passed (issue #113). The period ends `USED_TICKET_RETENTION_SECONDS`
     /// after the event's `starts_at`. Only the event's organizer may burn, and
     /// only a ticket with `TicketStatus::Used`. Afterwards the ticket reads as
-    /// `TicketNotFound`. `Event.tickets_issued` and `total_tickets` still count
-    /// it, since both only grow.
+    /// `Event.tickets_issued` and `total_tickets` still count it, since both
+    /// only grow. It no longer counts toward `active_supply`.
     ///
     /// # Errors
     ///
@@ -2203,6 +2203,7 @@ impl TicketingContract {
             .persistent()
             .remove(&DataKey::TicketValidity(ticket_id));
         Self::remove_gift_claim(&env, ticket_id);
+        Self::retire_ticket(&env, ticket.event_id);
         TicketBurned {
             ticket_id,
             organizer,
@@ -2827,10 +2828,10 @@ impl TicketingContract {
 
     /// Tickets an event has issued that are still in circulation (issue #511).
     ///
-    /// This is `Event.tickets_issued` minus the tickets refunded or revoked
-    /// since issuance. Tickets that are used at the gate still count, since they
-    /// were sold and attended. `tickets_issued` and tier capacity remain lifetime
-    /// counters, so a refunded seat is not sold again.
+    /// This is `Event.tickets_issued` minus tickets refunded, revoked, or burned
+    /// since issuance. Tickets that are used at the gate still count until they
+    /// are burned. `tickets_issued` and tier capacity remain lifetime counters,
+    /// so a retired seat is not sold again.
     ///
     /// # Errors
     ///
@@ -4041,9 +4042,8 @@ impl TicketingContract {
         Ok(())
     }
 
-    /// Counts one ticket of an event as out of circulation (issue #511). Called
-    /// once per ticket when it moves to `Refunded` or `Revoked`, which are
-    /// terminal, so a ticket is never counted twice.
+    /// Counts one ticket of an event as out of circulation. Called once per
+    /// refunded, revoked, or burned ticket, all of which are terminal.
     fn retire_ticket(env: &Env, event_id: u64) {
         let key = DataKey::RetiredTickets(event_id);
         let retired: u64 = env.storage().persistent().get(&key).unwrap_or(0);
