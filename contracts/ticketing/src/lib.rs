@@ -2077,6 +2077,8 @@ impl TicketingContract {
     /// # Errors
     ///
     /// Returns `Error::Revoked` if the ticket has already been revoked.
+    /// Returns `Error::AuctionHasBids` if the ticket is listed for resale and its
+    /// auction has bids (issue #686). A listing without bids is withdrawn.
     pub fn revoke_with_refund(
         env: Env,
         organizer: Address,
@@ -2202,6 +2204,9 @@ impl TicketingContract {
         env.storage()
             .persistent()
             .remove(&DataKey::TicketValidity(ticket_id));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OwnerHistory(ticket_id));
         Self::remove_gift_claim(&env, ticket_id);
         Self::retire_ticket(&env, ticket.event_id);
         TicketBurned {
@@ -3557,6 +3562,23 @@ impl TicketingContract {
         let mut ticket = Self::get_ticket_inner(env, ticket_id)?;
         let mut event = Self::require_organizer(env, ticket.event_id, organizer)?;
         Self::require_not_terminal(&ticket)?;
+        // Issue #686: withdraw a resale listing the way `cancel_resale` does. An
+        // auction with bids is binding and blocks revocation, so escrowed bids
+        // are not orphaned; one without bids is removed with the listing.
+        if ticket.status == TicketStatus::Resale {
+            if let Some(auction) = env
+                .storage()
+                .persistent()
+                .get::<_, Auction>(&DataKey::Auction(ticket_id))
+            {
+                if auction.highest_bidder.is_some() {
+                    return Err(Error::AuctionHasBids);
+                }
+                env.storage()
+                    .persistent()
+                    .remove(&DataKey::Auction(ticket_id));
+            }
+        }
         // --- effects: settle ticket state before any untrusted external call (issue #753). ---
         ticket.status = TicketStatus::Revoked;
         Self::retire_ticket(env, ticket.event_id);
@@ -4973,10 +4995,6 @@ impl TicketingContract {
         // The auction holds bids in escrow and would settle against a refunded ticket.
         Self::ensure_no_auction(&env, ticket_id)?;
 
-        // Issue #440: Require the listing to be cancelled first if the ticket
-        // is listed for resale (which includes open offers).
-        Self::require_not_terminal(&ticket)?;
-
         let mut event = Self::get_event_inner(&env, ticket.event_id)?;
         if let Some(refund_window) = event.refund_window_seconds {
             let refund_deadline = ticket.purchased_at.saturating_add(refund_window);
@@ -5057,8 +5075,18 @@ impl TicketingContract {
         if members.len() > MAX_BATCH_SIZE {
             return Err(Error::BatchTooLarge);
         }
-        let count = members.len();
+        // Issue #690: dedupe the batch, keeping the first occurrence, so each
+        // member is written once and the event reports the unique count.
+        let mut seen = soroban_sdk::Map::<Address, ()>::new(&env);
+        let mut unique: Vec<Address> = Vec::new(&env);
         for member in members.iter() {
+            if !seen.contains_key(member.clone()) {
+                seen.set(member.clone(), ());
+                unique.push_back(member);
+            }
+        }
+        let count = unique.len();
+        for member in unique.iter() {
             let key = DataKey::AllowlistMember(event_id, member);
             env.storage().persistent().set(&key, &true);
             env.storage()

@@ -237,7 +237,7 @@ presale allowlist (issue #495).
 | ----------- | --------- | ------------------------------------- |
 | `event_id`  | `u64`     | topic. Event whose allowlist changed  |
 | `organizer` | `Address` | Organizer who added the members       |
-| `count`     | `u32`     | Number of members added in this call  |
+| `count`     | `u32`     | Unique members added in this call; duplicates in the input count once (issue #690) |
 
 Indexers can subscribe to this event to mirror the presale allowlist off-chain
 without polling individual member states. The event reports the total count of

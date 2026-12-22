@@ -17,6 +17,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/).
   (issue #510).
 
 ### Fixed
+- `add_to_allowlist` writes each member once. `AllowlistMembersAdded.count`
+  now reports unique members added, so duplicates in a batch count once (issue #690).
+- `burn_used_ticket` also removes the ticket's owner history (issue #688).
+- `revoke_with_refund` no longer orphans a resale auction. A ticket
+  whose auction has bids cannot be revoked (`AuctionHasBids`), and a listing
+  without bids is withdrawn with the revocation (issue #686).
 - Resolve a duplicate error discriminant: `ZoneNotAllowed` moves from `61`
   to `66`, since `61` was already `GiftClaimAlreadyExists`. The crate could
   not compile with both.
