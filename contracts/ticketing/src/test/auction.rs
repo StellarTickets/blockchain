@@ -1,225 +1,7 @@
-
-
 use super::*;
 use soroban_sdk::BytesN;
 
-
 const AUCTION_END: u64 = 5_000;
-//! Participant management for split payments.
-//! Every change locks the split row, so limits and status hold under concurrency.
-use sqlx::{PgPool, Postgres, Transaction};
-
-/// Statuses in which membership may change. Match your status values.
-const EDITABLE: &[&str] = &["draft", "pending"];
-
-#[derive(Debug)]
-pub enum ParticipantError {
-    SplitNotFound,
-    UserNotFound,
-    NotCreator,
-    NotEditable,
-    Duplicate,
-    NotParticipant,
-    CannotRemoveCreator,
-    LimitReached(i64),
-    Database(sqlx::Error),
-}
-
-impl From<sqlx::Error> for ParticipantError {
-    fn from(e: sqlx::Error) -> Self {
-        Self::Database(e)
-    }
-}
-
-type Result<T> = std::result::Result<T, ParticipantError>;
-
-struct Split {
-    creator_id: String,
-    status: String,
-    limit: Option<i64>,
-}
-
-fn check_editor(actor: &str, creator: &str, status: &str) -> Result<()> {
-    if actor != creator {
-        return Err(ParticipantError::NotCreator);
-    }
-    if !EDITABLE.contains(&status) {
-        return Err(ParticipantError::NotEditable);
-    }
-    Ok(())
-}
-
-/// The creator counts toward the limit.
-fn check_add(exists: bool, count: i64, limit: Option<i64>) -> Result<()> {
-    if exists {
-        return Err(ParticipantError::Duplicate);
-    }
-    match limit {
-        Some(max) if count >= max => Err(ParticipantError::LimitReached(max)),
-        _ => Ok(()),
-    }
-}
-
-/// Accepts a user id, a username, or @username.
-async fn resolve_user(tx: &mut Transaction<'_, Postgres>, identifier: &str) -> Result<String> {
-    let identifier = identifier.trim();
-    let sql = match identifier.strip_prefix('@') {
-        Some(_) => "SELECT id::text FROM users WHERE lower(username) = lower($1)",
-        None => {
-            "SELECT id::text FROM users WHERE id::text = $1 OR lower(username) = lower($1) \
-             ORDER BY (id::text = $1) DESC LIMIT 1"
-        }
-    };
-    sqlx::query_scalar::<_, String>(sql)
-        .bind(identifier.strip_prefix('@').unwrap_or(identifier))
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(ParticipantError::UserNotFound)
-}
-
-async fn lock_split(
-    tx: &mut Transaction<'_, Postgres>,
-    split_id: &str,
-    default_limit: Option<i64>,
-) -> Result<Split> {
-    let (creator_id, status, limit) = sqlx::query_as::<_, (String, String, Option<i64>)>(
-        "SELECT creator_id::text, status::text, max_participants::bigint \
-         FROM split_payments WHERE id::text = $1 FOR UPDATE",
-    )
-    .bind(split_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(ParticipantError::SplitNotFound)?;
-    Ok(Split { creator_id, status, limit: limit.or(default_limit) })
-}
-
-async fn record(
-    tx: &mut Transaction<'_, Postgres>,
-    split_id: &str,
-    user_id: &str,
-    actor_id: &str,
-    action: &str,
-) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO split_participant_events (split_id, user_id, actor_id, action) \
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(split_id)
-    .bind(user_id)
-    .bind(actor_id)
-    .bind(action)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
-async fn is_member(
-    tx: &mut Transaction<'_, Postgres>,
-    split_id: &str,
-    user_id: &str,
-) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM split_participants WHERE split_id = $1 AND user_id = $2)",
-    )
-    .bind(split_id)
-    .bind(user_id)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
-async fn insert(
-    tx: &mut Transaction<'_, Postgres>,
-    split_id: &str,
-    user_id: &str,
-    actor_id: &str,
-) -> Result<()> {
-    sqlx::query("INSERT INTO split_participants (split_id, user_id) VALUES ($1, $2)")
-        .bind(split_id)
-        .bind(user_id)
-        .execute(&mut **tx)
-        .await?;
-    record(tx, split_id, user_id, actor_id, "added").await
-}
-
-/// Call inside the transaction that creates the split.
-pub async fn add_creator(
-    tx: &mut Transaction<'_, Postgres>,
-    split_id: &str,
-    creator_id: &str,
-) -> Result<()> {
-    insert(tx, split_id, creator_id, creator_id).await
-}
-
-/// `actor_id` must come from the authenticated session.
-pub async fn add_participant(
-    pool: &PgPool,
-    split_id: &str,
-    actor_id: &str,
-    identifier: &str,
-    default_limit: Option<i64>,
-) -> Result<String> {
-    let mut tx = pool.begin().await?;
-    let split = lock_split(&mut tx, split_id, default_limit).await?;
-    check_editor(actor_id, &split.creator_id, &split.status)?;
-    let user_id = resolve_user(&mut tx, identifier).await?;
-    let exists = is_member(&mut tx, split_id, &user_id).await?;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM split_participants WHERE split_id = $1")
-        .bind(split_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    check_add(exists, count, split.limit)?;
-    insert(&mut tx, split_id, &user_id, actor_id).await?;
-    tx.commit().await?;
-    Ok(user_id)
-}
-
-pub async fn remove_participant(
-    pool: &PgPool,
-    split_id: &str,
-    actor_id: &str,
-    identifier: &str,
-) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    let split = lock_split(&mut tx, split_id, None).await?;
-    check_editor(actor_id, &split.creator_id, &split.status)?;
-    let user_id = resolve_user(&mut tx, identifier).await?;
-    if user_id == split.creator_id {
-        return Err(ParticipantError::CannotRemoveCreator);
-    }
-    let done = sqlx::query("DELETE FROM split_participants WHERE split_id = $1 AND user_id = $2")
-        .bind(split_id)
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
-    if done.rows_affected() == 0 {
-        return Err(ParticipantError::NotParticipant);
-    }
-    record(&mut tx, split_id, &user_id, actor_id, "removed").await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ParticipantError::*;
-
-    #[test]
-    fn only_creator_edits_and_only_while_open() {
-        assert!(check_editor("a", "a", "draft").is_ok());
-        assert!(matches!(check_editor("b", "a", "draft"), Err(NotCreator)));
-        assert!(matches!(check_editor("a", "a", "completed"), Err(NotEditable)));
-    }
-
-    #[test]
-    fn duplicates_and_limits() {
-        assert!(matches!(check_add(true, 1, None), Err(Duplicate)));
-        assert!(matches!(check_add(false, 3, Some(3)), Err(LimitReached(3))));
-        assert!(check_add(false, 2, Some(3)).is_ok());
-        assert!(check_add(false, 10_000, None).is_ok());
-    }
-}
-
 
 fn auctioned_ticket(
     env: &Env,
@@ -592,4 +374,187 @@ fn settle_after_revocation_refunds_the_highest_bid_and_pays_no_one_else() {
         client.try_get_auction(&ticket_id),
         Err(Ok(Error::AuctionNotFound))
     );
+}
+
+// ── ResaleFundsOutstanding tracking tests ─────────────────────────────────────
+
+/// Helper to get the ResaleFundsOutstanding counter for a token.
+fn resale_funds_outstanding(env: &Env, contract: &Address, token: &Address) -> i128 {
+    env.as_contract(contract, || {
+        TicketingContract::resale_funds_outstanding(env, token)
+    })
+}
+
+/// ResaleFundsOutstanding increases when a bid is placed on an auction.
+#[test]
+fn resale_funds_outstanding_increases_on_auction_bid() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 600);
+}
+
+/// ResaleFundsOutstanding adjusts when a higher bid replaces a lower bid.
+#[test]
+fn resale_funds_outstanding_adjusts_when_bid_is_outbid() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    mint_tokens(&token_asset, &first, 1_000);
+    mint_tokens(&token_asset, &second, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&first, &ticket_id, &600);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 600);
+
+    // Higher bid replaces the first bid; outstanding funds should reflect only the new bid.
+    client.place_bid(&second, &ticket_id, &800);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 800);
+}
+
+/// ResaleFundsOutstanding drops to zero when an auction is settled.
+#[test]
+fn resale_funds_outstanding_clears_on_auction_settlement() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 600);
+
+    env.ledger().set_timestamp(AUCTION_END);
+    client.settle_auction(&ticket_id);
+
+    // Settlement pays out and clears the outstanding funds counter.
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+}
+
+/// ResaleFundsOutstanding accumulates across multiple active auctions.
+#[test]
+fn resale_funds_outstanding_accumulates_across_multiple_auctions() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller1 = Address::generate(&env);
+    let seller2 = Address::generate(&env);
+    let bidder1 = Address::generate(&env);
+    let bidder2 = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder1, 1_000);
+    mint_tokens(&token_asset, &bidder2, 1_000);
+
+    let ticket1 = auctioned_ticket(&env, &client, &organizer, &seller1);
+    let ticket2 = auctioned_ticket(&env, &client, &organizer, &seller2);
+
+    client.place_bid(&bidder1, &ticket1, &400);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 400);
+
+    client.place_bid(&bidder2, &ticket2, &500);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 900);
+}
+
+/// ResaleFundsOutstanding decrements correctly when one auction settles while others remain active.
+#[test]
+fn resale_funds_outstanding_decrements_on_partial_settlement() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller1 = Address::generate(&env);
+    let seller2 = Address::generate(&env);
+    let bidder1 = Address::generate(&env);
+    let bidder2 = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder1, 1_000);
+    mint_tokens(&token_asset, &bidder2, 1_000);
+
+    let ticket1 = auctioned_ticket(&env, &client, &organizer, &seller1);
+    let ticket2 = auctioned_ticket(&env, &client, &organizer, &seller2);
+
+    client.place_bid(&bidder1, &ticket1, &400);
+    client.place_bid(&bidder2, &ticket2, &500);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 900);
+
+    // Settle only the first auction.
+    env.ledger().set_timestamp(AUCTION_END);
+    client.settle_auction(&ticket1);
+
+    // Outstanding funds should now reflect only the second auction's bid.
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 500);
+
+    // Settle the second auction.
+    client.settle_auction(&ticket2);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+}
+
+/// ResaleFundsOutstanding clears when an auction is cancelled (no bids).
+#[test]
+fn resale_funds_outstanding_unaffected_by_cancelling_auction_without_bids() {
+    let (env, client, token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    // No bids placed, so outstanding funds remain zero.
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+
+    client.cancel_resale(&seller, &ticket_id);
+
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+}
+
+/// ResaleFundsOutstanding blocks payment token rotation when non-zero.
+#[test]
+fn resale_funds_outstanding_blocks_payment_token_change() {
+    let (env, client, _token, token_asset, admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    // Attempt to change the payment token while there are outstanding resale funds.
+    let new_token = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    client.propose_payment_token(&admin, &new_token);
+    env.ledger().set_sequence_number(100_000);
+
+    // The token change should be blocked due to outstanding resale funds.
+    let result = client.try_apply_payment_token(&admin);
+    assert_eq!(result, Err(Ok(Error::ResaleFundsOutstanding)));
+}
+
+/// ResaleFundsOutstanding allows payment token rotation after all bids are settled.
+#[test]
+fn resale_funds_outstanding_allows_token_change_after_settlement() {
+    let (env, client, token, token_asset, admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    // Settle the auction to clear outstanding funds.
+    env.ledger().set_timestamp(AUCTION_END);
+    client.settle_auction(&ticket_id);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+
+    // Now the payment token change should succeed.
+    let new_token = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    client.propose_payment_token(&admin, &new_token);
+    env.ledger().set_sequence_number(100_000);
+    client.apply_payment_token(&admin);
+
+    assert_eq!(client.payment_token(), new_token);
 }

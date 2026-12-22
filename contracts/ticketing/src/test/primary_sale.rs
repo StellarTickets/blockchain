@@ -60,3 +60,65 @@ fn rejected_purchase_publishes_no_primary_sale() {
     // latest invocation only).
     assert_eq!(env.events().all().events().len(), 0);
 }
+
+#[test]
+fn purchase_primary_with_zero_price_publishes_primary_sale() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let buyer = Address::generate(&env);
+    
+    // Set tier price to zero (free ticket).
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &0i128);
+
+    let ticket_id = client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "1"),
+        &i128::MAX,
+    );
+
+    // Verify the PrimarySale event is published with zero price.
+    let expected = PrimarySale {
+        ticket_id,
+        buyer: buyer.clone(),
+        price: 0,
+    }
+    .to_xdr(&env, &client.address);
+    let published = env
+        .events()
+        .all()
+        .events()
+        .iter()
+        .filter(|event| **event == expected)
+        .count();
+    assert_eq!(published, 1);
+}
+
+#[test]
+fn purchase_primary_with_zero_price_skips_token_transfers() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let buyer = Address::generate(&env);
+    
+    // Set tier price to zero (free ticket).
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &0i128);
+
+    // Record initial balances.
+    let buyer_balance_before = token.balance(&buyer);
+    let organizer_balance_before = token.balance(&organizer);
+    let contract_balance_before = token.balance(&client.address);
+
+    client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "1"),
+        &i128::MAX,
+    );
+
+    // Verify no token transfers occurred.
+    assert_eq!(token.balance(&buyer), buyer_balance_before);
+    assert_eq!(token.balance(&organizer), organizer_balance_before);
+    assert_eq!(token.balance(&client.address), contract_balance_before);
+}
