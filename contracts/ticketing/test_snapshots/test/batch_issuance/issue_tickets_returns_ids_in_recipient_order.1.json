@@ -25,7 +25,6 @@
         }
       ]
     ],
-    [],
     [
       [
         "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
@@ -33,7 +32,7 @@
           "function": {
             "contract_fn": {
               "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
-              "function_name": "initialize",
+              "function_name": "__constructor",
               "args": [
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
@@ -197,6 +196,12 @@
                       "map": [
                         {
                           "key": {
+                            "symbol": "metadata_uri"
+                          },
+                          "val": "void"
+                        },
+                        {
+                          "key": {
                             "symbol": "price"
                           },
                           "val": {
@@ -231,6 +236,12 @@
                     },
                     {
                       "map": [
+                        {
+                          "key": {
+                            "symbol": "metadata_uri"
+                          },
+                          "val": "void"
+                        },
                         {
                           "key": {
                             "symbol": "price"
@@ -269,6 +280,12 @@
                       "map": [
                         {
                           "key": {
+                            "symbol": "metadata_uri"
+                          },
+                          "val": "void"
+                        },
+                        {
+                          "key": {
                             "symbol": "price"
                           },
                           "val": {
@@ -305,6 +322,12 @@
                       "map": [
                         {
                           "key": {
+                            "symbol": "metadata_uri"
+                          },
+                          "val": "void"
+                        },
+                        {
+                          "key": {
                             "symbol": "price"
                           },
                           "val": {
@@ -339,6 +362,12 @@
                     },
                     {
                       "map": [
+                        {
+                          "key": {
+                            "symbol": "metadata_uri"
+                          },
+                          "val": "void"
+                        },
                         {
                           "key": {
                             "symbol": "price"
@@ -758,6 +787,64 @@
                     "val": {
                       "bool": true
                     }
+                  }
+                ]
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 535679
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "EventRevenue"
+                  },
+                  {
+                    "u64": "1"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "i128": "5000"
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 535679
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "EventTiers"
+                  },
+                  {
+                    "u64": "1"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": [
+                  {
+                    "string": "GA"
                   }
                 ]
               }

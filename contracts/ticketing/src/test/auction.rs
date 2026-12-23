@@ -3,6 +3,7 @@ use soroban_sdk::BytesN;
 
 const AUCTION_END: u64 = 5_000;
 
+
 fn auctioned_ticket(
     env: &Env,
     client: &TicketingContractClient,
