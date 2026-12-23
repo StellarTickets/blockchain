@@ -115,6 +115,44 @@ fn transferable_event_still_allows_transfers() {
     assert_eq!(client.get_ticket(&ticket_id).owner, recipient);
 }
 
+/// Issue #570: `approve` itself does not check the soulbound flag — the owner
+/// can still set an operator — but `transfer_from` must reject the move.
+#[test]
+fn approve_on_soulbound_ticket_succeeds_but_transfer_from_is_rejected() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    let (owner, ticket_id) = soulbound_ticket(&env, &client, &organizer);
+    let operator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    // The owner may still grant an approval even though the ticket is soulbound.
+    client.approve(&owner, &ticket_id, &operator);
+    assert_eq!(client.get_approved(&ticket_id), Some(operator.clone()));
+
+    // The operator's attempt to execute the transfer must be rejected.
+    let result = client.try_transfer_from(&operator, &owner, &recipient, &ticket_id);
+    assert_eq!(result, Err(Ok(Error::NotTransferable)));
+    // The ticket did not move and the approval is still present.
+    assert_eq!(client.get_ticket(&ticket_id).owner, owner);
+    assert_eq!(client.get_approved(&ticket_id), Some(operator));
+}
+
+/// Issue #570: `transfer_from` on a soulbound ticket fails even when the
+/// operator is fully approved, confirming the soulbound guard fires inside
+/// `transfer_owned_ticket` before ownership changes.
+#[test]
+fn transfer_from_rejects_soulbound_ticket() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    let (owner, ticket_id) = soulbound_ticket(&env, &client, &organizer);
+    let operator = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.approve(&owner, &ticket_id, &operator);
+
+    let result = client.try_transfer_from(&operator, &owner, &recipient, &ticket_id);
+
+    assert_eq!(result, Err(Ok(Error::NotTransferable)));
+    assert_eq!(client.get_ticket(&ticket_id).owner, owner);
+}
+
 #[test]
 fn flag_can_be_restored_before_issuance() {
     let (env, client, _token, _token_asset, _admin, organizer) = setup();
