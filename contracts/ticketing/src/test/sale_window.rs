@@ -75,6 +75,33 @@ fn invalid_or_unauthorized_window_is_rejected() {
     );
 }
 
+/// Issue #569: `ensure_sale_open` uses `now >= end`, so the end timestamp is
+/// exclusive — a purchase at exactly `end` is rejected.
+#[test]
+fn sale_window_end_is_exclusive() {
+    let (env, client, organizer, buyer) = setup_sale();
+    client.set_event_sale_window(&organizer, &1, &Some(1_000u64), &Some(2_000u64));
+
+    // One ledger-second before the end: still inside the window.
+    env.ledger().set_timestamp(1_999);
+    assert!(buy(&env, &client, &buyer).is_ok());
+
+    // Exactly at the end timestamp: sale has ended.
+    env.ledger().set_timestamp(2_000);
+    assert_eq!(buy(&env, &client, &buyer), Err(Error::SaleEnded));
+}
+
+/// Issue #569: a purchase one ledger-second after the end is also rejected,
+/// confirming the half-open interval `[start, end)`.
+#[test]
+fn purchase_after_sale_window_end_is_rejected() {
+    let (env, client, organizer, buyer) = setup_sale();
+    client.set_event_sale_window(&organizer, &1, &Some(1_000u64), &Some(2_000u64));
+
+    env.ledger().set_timestamp(2_001);
+    assert_eq!(buy(&env, &client, &buyer), Err(Error::SaleEnded));
+}
+
 /// Issue #702: once the event has a `ticket_expires_at`, a sale window may not
 /// close after it, or tickets could still be sold after they stop being valid.
 /// Ending exactly at the expiry is allowed.

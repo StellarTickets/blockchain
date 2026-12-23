@@ -19,7 +19,6 @@ pub struct TicketIssued {
 pub struct ContractInitialized {
     #[topic]
     pub admin: Address,
-    pub admin: Address
     pub payment_token: Address,
 }
 

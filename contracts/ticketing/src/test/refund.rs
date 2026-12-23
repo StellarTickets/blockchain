@@ -260,3 +260,165 @@ fn refund_primary_rejects_a_second_refund() {
         Err(Ok(Error::AlreadyRefunded))
     );
 }
+
+/// A non-owner cannot trigger a refund on someone else's ticket.
+#[test]
+fn refund_primary_rejects_non_owner() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+
+    assert_eq!(
+        client.try_refund_primary(&stranger, &ticket_id),
+        Err(Ok(Error::NotOwner))
+    );
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Valid);
+}
+
+/// A ticket issued off-chain (not via `purchase_primary`) lacks the
+/// `PrimarySaleTicket` marker, so `refund_primary` rejects it.
+#[test]
+fn refund_primary_rejects_issued_ticket() {
+    let (env, client, _token, _token_asset, _admin, organizer) = setup();
+    create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let owner = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    // issue_ticket goes through the organizer path, not the on-chain primary sale.
+    let ticket_id = issue_sample_ticket(&env, &client, &organizer, 1, &owner, 1_000);
+
+    assert_eq!(
+        client.try_refund_primary(&owner, &ticket_id),
+        Err(Ok(Error::NotOwner))
+    );
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Valid);
+}
+
+/// A ticket that has been transferred cannot be refunded by the new owner,
+/// because `transfers > 0` indicates it is no longer with the original buyer.
+#[test]
+fn refund_primary_rejects_transferred_ticket() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+    client.transfer_ticket(&buyer, &ticket_id, &recipient);
+
+    assert_eq!(
+        client.try_refund_primary(&recipient, &ticket_id),
+        Err(Ok(Error::NotOwner))
+    );
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Valid);
+}
+
+/// After a successful refund, the wallet purchase counter is released so the
+/// buyer can purchase again under a `max_per_wallet` limit of one.
+#[test]
+fn refund_primary_releases_the_wallet_counter() {
+    let (env, client, _token, token_asset, _admin, organizer) = setup();
+    // Create an event with a per-wallet limit of 1 and a refund window.
+    let params = EventParams {
+        name: String::from_str(&env, "Limited Show"),
+        category: String::from_str(&env, "concert"),
+        max_resale_multiplier_bps: 12_000u32,
+        royalty_bps: 0u32,
+        starts_at: STARTS_AT,
+        transfer_freeze_seconds: 3600u64,
+        resale_cutoff_seconds: 3600u64,
+        max_per_wallet: Some(1u32),
+        refund_window_seconds: Some(REFUND_WINDOW),
+        presale_starts_at: None,
+        presale_ends_at: None,
+    };
+    client.create_event_with_options(&organizer, &1, &params, &None, &None);
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &500i128);
+
+    let buyer = Address::generate(&env);
+    token_asset.mint(&buyer, &2_000i128);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+
+    // First purchase fills the wallet slot.
+    let ticket_id = client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "unassigned"),
+        &500i128,
+    );
+
+    // Second purchase fails while the first is not refunded.
+    assert_eq!(
+        client.try_purchase_primary(
+            &buyer,
+            &1,
+            &String::from_str(&env, "GA"),
+            &String::from_str(&env, "unassigned"),
+            &500i128,
+        ),
+        Err(Ok(Error::PurchaseLimitExceeded))
+    );
+
+    // After refund the slot is freed.
+    client.refund_primary(&buyer, &ticket_id);
+
+    // The buyer can now purchase again.
+    client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "unassigned"),
+        &500i128,
+    );
+}
+
+/// The `TicketRefunded` event records `source = "escrow"` when escrow is
+/// enabled and covers the refund amount. We verify the escrow path completed
+/// by confirming the full price was returned to the buyer from the contract's
+/// escrow balance (not the organizer).
+#[test]
+fn refund_primary_uses_escrow_as_the_refund_source() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    let event_id = create_event_with_refund_window(&env, &client, &organizer, Some(REFUND_WINDOW));
+    let buyer = Address::generate(&env);
+    env.ledger().set_timestamp(STARTS_AT - 10_000);
+    let ticket_id = purchase_ticket(
+        &env,
+        &client,
+        &token_asset,
+        &organizer,
+        event_id,
+        &buyer,
+        1_000,
+    );
+    // After purchase the buyer paid 1_000 and has 1_000 remaining (minted 2_000).
+    let balance_before = token.balance(&buyer);
+
+    client.refund_primary(&buyer, &ticket_id);
+
+    // The buyer should have the full purchase price returned.
+    assert_eq!(token.balance(&buyer), balance_before + 1_000);
+    assert_eq!(client.get_ticket(&ticket_id).status, TicketStatus::Refunded);
+    // The escrow balance on the event must have decreased (escrow path was taken).
+    assert_eq!(client.get_event(&event_id).escrow_balance, 0);
+}
