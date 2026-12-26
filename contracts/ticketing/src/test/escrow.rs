@@ -165,3 +165,288 @@ fn auction_bids_and_settlement_use_the_token_pinned_at_start() {
         );
     });
 }
+
+// ── Escrow accounting invariants ──────────────────────────────────────────────
+
+/// Helper to get the contract-wide OutstandingEscrow counter for a token.
+fn outstanding_escrow(env: &Env, contract: &Address, token: &Address) -> i128 {
+    env.as_contract(contract, || {
+        env.storage()
+            .instance()
+            .get::<_, i128>(&DataKey::OutstandingEscrow(token.clone()))
+            .unwrap_or(0)
+    })
+}
+
+/// Asserts that Event.escrow_balance and OutstandingEscrow are equal.
+fn assert_counters_match(
+    env: &Env,
+    client: &TicketingContractClient,
+    token: &Address,
+    event_id: u64,
+) {
+    let event = client.get_event(&event_id);
+    let outstanding = outstanding_escrow(env, &client.address, token);
+    assert_eq!(
+        event.escrow_balance, outstanding,
+        "Event.escrow_balance must equal OutstandingEscrow"
+    );
+}
+
+/// The two escrow counters (Event.escrow_balance and OutstandingEscrow) must
+/// match after a single purchase.
+#[test]
+fn escrow_counters_match_after_single_purchase() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &1_000i128);
+
+    let buyer = Address::generate(&env);
+    token_asset.mint(&buyer, &10_000i128);
+
+    client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "1"),
+        &i128::MAX,
+    );
+
+    assert_counters_match(&env, &client, &token.address, 1);
+    let event = client.get_event(&1);
+    assert_eq!(event.escrow_balance, 1_000);
+}
+
+/// The two escrow counters must remain synchronized after multiple purchases.
+#[test]
+fn escrow_counters_match_after_multiple_purchases() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &1_000i128);
+
+    for i in 0..3 {
+        let buyer = Address::generate(&env);
+        token_asset.mint(&buyer, &10_000i128);
+        client.purchase_primary(
+            &buyer,
+            &1,
+            &String::from_str(&env, "GA"),
+            &String::from_str(&env, &i.to_string()),
+            &i128::MAX,
+        );
+        // Verify counters match after each purchase.
+        assert_counters_match(&env, &client, &token.address, 1);
+    }
+
+    let event = client.get_event(&1);
+    assert_eq!(event.escrow_balance, 3_000);
+}
+
+/// The two escrow counters must stay synchronized when a refund reduces them.
+#[test]
+fn escrow_counters_match_after_refund() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    
+    env.ledger().set_timestamp(1_000);
+    client.create_event_with_options(
+        &organizer,
+        &1,
+        &EventParams {
+            name: String::from_str(&env, "Refund Test"),
+            category: String::from_str(&env, "concert"),
+            max_resale_multiplier_bps: 12_000,
+            royalty_bps: 500,
+            starts_at: 10_000,
+            transfer_freeze_seconds: 100,
+            resale_cutoff_seconds: 200,
+            max_per_wallet: None,
+            refund_window_seconds: Some(5_000),
+            presale_starts_at: None,
+            presale_ends_at: None,
+        },
+        &None,
+        &None,
+    );
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &1_000i128);
+
+    let buyer = Address::generate(&env);
+    token_asset.mint(&buyer, &10_000i128);
+    let ticket_id = client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "1"),
+        &i128::MAX,
+    );
+
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 1_000);
+
+    // Refund reduces both counters.
+    client.refund_primary(&buyer, &ticket_id);
+    
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 0);
+}
+
+/// The two escrow counters must stay synchronized across purchases and refunds.
+#[test]
+fn escrow_counters_match_across_mixed_purchases_and_refunds() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    
+    env.ledger().set_timestamp(1_000);
+    client.create_event_with_options(
+        &organizer,
+        &1,
+        &EventParams {
+            name: String::from_str(&env, "Mixed Operations"),
+            category: String::from_str(&env, "concert"),
+            max_resale_multiplier_bps: 12_000,
+            royalty_bps: 500,
+            starts_at: 10_000,
+            transfer_freeze_seconds: 100,
+            resale_cutoff_seconds: 200,
+            max_per_wallet: None,
+            refund_window_seconds: Some(5_000),
+            presale_starts_at: None,
+            presale_ends_at: None,
+        },
+        &None,
+        &None,
+    );
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &1_000i128);
+
+    // Buy three tickets.
+    let buyer1 = Address::generate(&env);
+    let buyer2 = Address::generate(&env);
+    let buyer3 = Address::generate(&env);
+    token_asset.mint(&buyer1, &10_000i128);
+    token_asset.mint(&buyer2, &10_000i128);
+    token_asset.mint(&buyer3, &10_000i128);
+
+    let ticket1 = client.purchase_primary(
+        &buyer1, &1, &String::from_str(&env, "GA"), &String::from_str(&env, "1"), &i128::MAX,
+    );
+    assert_counters_match(&env, &client, &token.address, 1);
+
+    let ticket2 = client.purchase_primary(
+        &buyer2, &1, &String::from_str(&env, "GA"), &String::from_str(&env, "2"), &i128::MAX,
+    );
+    assert_counters_match(&env, &client, &token.address, 1);
+
+    client.purchase_primary(
+        &buyer3, &1, &String::from_str(&env, "GA"), &String::from_str(&env, "3"), &i128::MAX,
+    );
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 3_000);
+
+    // Refund one ticket.
+    client.refund_primary(&buyer1, &ticket1);
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 2_000);
+
+    // Refund another ticket.
+    client.refund_primary(&buyer2, &ticket2);
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 1_000);
+}
+
+/// The two escrow counters must both drop to zero after releasing escrow.
+#[test]
+fn escrow_counters_match_after_release() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &1_000i128);
+
+    let buyer = Address::generate(&env);
+    token_asset.mint(&buyer, &10_000i128);
+    client.purchase_primary(
+        &buyer,
+        &1,
+        &String::from_str(&env, "GA"),
+        &String::from_str(&env, "1"),
+        &i128::MAX,
+    );
+
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 1_000);
+
+    // Release escrow zeroes both counters.
+    env.ledger().set_sequence_number(500);
+    client.release_escrow(&organizer, &1);
+
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 0);
+    assert_eq!(outstanding_escrow(&env, &client.address, &token.address), 0);
+}
+
+/// The two escrow counters must remain synchronized across the full lifecycle:
+/// multiple purchases, partial refunds, and final release.
+#[test]
+fn escrow_counters_match_across_full_lifecycle() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    
+    env.ledger().set_timestamp(1_000);
+    client.create_event_with_options(
+        &organizer,
+        &1,
+        &EventParams {
+            name: String::from_str(&env, "Full Lifecycle"),
+            category: String::from_str(&env, "concert"),
+            max_resale_multiplier_bps: 12_000,
+            royalty_bps: 500,
+            starts_at: 10_000,
+            transfer_freeze_seconds: 100,
+            resale_cutoff_seconds: 200,
+            max_per_wallet: None,
+            refund_window_seconds: Some(5_000),
+            presale_starts_at: None,
+            presale_ends_at: None,
+        },
+        &None,
+        &None,
+    );
+    client.enable_escrow(&organizer, &1, &500u32);
+    client.set_tier_price(&organizer, &1, &String::from_str(&env, "GA"), &1_000i128);
+
+    // Buy four tickets.
+    let mut buyers = Vec::new(&env);
+    let mut tickets = Vec::new(&env);
+    for i in 0..4 {
+        let buyer = Address::generate(&env);
+        token_asset.mint(&buyer, &10_000i128);
+        let ticket_id = client.purchase_primary(
+            &buyer,
+            &1,
+            &String::from_str(&env, "GA"),
+            &String::from_str(&env, &i.to_string()),
+            &i128::MAX,
+        );
+        buyers.push_back(buyer);
+        tickets.push_back(ticket_id);
+        assert_counters_match(&env, &client, &token.address, 1);
+    }
+    assert_eq!(client.get_event(&1).escrow_balance, 4_000);
+
+    // Refund two tickets.
+    client.refund_primary(&buyers.get(0).unwrap(), &tickets.get(0).unwrap());
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 3_000);
+
+    client.refund_primary(&buyers.get(1).unwrap(), &tickets.get(1).unwrap());
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 2_000);
+
+    // Release remaining escrow.
+    env.ledger().set_sequence_number(500);
+    client.release_escrow(&organizer, &1);
+    
+    assert_counters_match(&env, &client, &token.address, 1);
+    assert_eq!(client.get_event(&1).escrow_balance, 0);
+    assert_eq!(outstanding_escrow(&env, &client.address, &token.address), 0);
+}

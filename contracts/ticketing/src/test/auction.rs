@@ -1,8 +1,5 @@
-
-
 use super::*;
 use soroban_sdk::BytesN;
-
 
 const AUCTION_END: u64 = 5_000;
 
@@ -378,4 +375,187 @@ fn settle_after_revocation_refunds_the_highest_bid_and_pays_no_one_else() {
         client.try_get_auction(&ticket_id),
         Err(Ok(Error::AuctionNotFound))
     );
+}
+
+// ── ResaleFundsOutstanding tracking tests ─────────────────────────────────────
+
+/// Helper to get the ResaleFundsOutstanding counter for a token.
+fn resale_funds_outstanding(env: &Env, contract: &Address, token: &Address) -> i128 {
+    env.as_contract(contract, || {
+        TicketingContract::resale_funds_outstanding(env, token)
+    })
+}
+
+/// ResaleFundsOutstanding increases when a bid is placed on an auction.
+#[test]
+fn resale_funds_outstanding_increases_on_auction_bid() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 600);
+}
+
+/// ResaleFundsOutstanding adjusts when a higher bid replaces a lower bid.
+#[test]
+fn resale_funds_outstanding_adjusts_when_bid_is_outbid() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    mint_tokens(&token_asset, &first, 1_000);
+    mint_tokens(&token_asset, &second, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&first, &ticket_id, &600);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 600);
+
+    // Higher bid replaces the first bid; outstanding funds should reflect only the new bid.
+    client.place_bid(&second, &ticket_id, &800);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 800);
+}
+
+/// ResaleFundsOutstanding drops to zero when an auction is settled.
+#[test]
+fn resale_funds_outstanding_clears_on_auction_settlement() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 600);
+
+    env.ledger().set_timestamp(AUCTION_END);
+    client.settle_auction(&ticket_id);
+
+    // Settlement pays out and clears the outstanding funds counter.
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+}
+
+/// ResaleFundsOutstanding accumulates across multiple active auctions.
+#[test]
+fn resale_funds_outstanding_accumulates_across_multiple_auctions() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller1 = Address::generate(&env);
+    let seller2 = Address::generate(&env);
+    let bidder1 = Address::generate(&env);
+    let bidder2 = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder1, 1_000);
+    mint_tokens(&token_asset, &bidder2, 1_000);
+
+    let ticket1 = auctioned_ticket(&env, &client, &organizer, &seller1);
+    let ticket2 = auctioned_ticket(&env, &client, &organizer, &seller2);
+
+    client.place_bid(&bidder1, &ticket1, &400);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 400);
+
+    client.place_bid(&bidder2, &ticket2, &500);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 900);
+}
+
+/// ResaleFundsOutstanding decrements correctly when one auction settles while others remain active.
+#[test]
+fn resale_funds_outstanding_decrements_on_partial_settlement() {
+    let (env, client, token, token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller1 = Address::generate(&env);
+    let seller2 = Address::generate(&env);
+    let bidder1 = Address::generate(&env);
+    let bidder2 = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder1, 1_000);
+    mint_tokens(&token_asset, &bidder2, 1_000);
+
+    let ticket1 = auctioned_ticket(&env, &client, &organizer, &seller1);
+    let ticket2 = auctioned_ticket(&env, &client, &organizer, &seller2);
+
+    client.place_bid(&bidder1, &ticket1, &400);
+    client.place_bid(&bidder2, &ticket2, &500);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 900);
+
+    // Settle only the first auction.
+    env.ledger().set_timestamp(AUCTION_END);
+    client.settle_auction(&ticket1);
+
+    // Outstanding funds should now reflect only the second auction's bid.
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 500);
+
+    // Settle the second auction.
+    client.settle_auction(&ticket2);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+}
+
+/// ResaleFundsOutstanding clears when an auction is cancelled (no bids).
+#[test]
+fn resale_funds_outstanding_unaffected_by_cancelling_auction_without_bids() {
+    let (env, client, token, _token_asset, _admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    // No bids placed, so outstanding funds remain zero.
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+
+    client.cancel_resale(&seller, &ticket_id);
+
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+}
+
+/// ResaleFundsOutstanding blocks payment token rotation when non-zero.
+#[test]
+fn resale_funds_outstanding_blocks_payment_token_change() {
+    let (env, client, _token, token_asset, admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    // Attempt to change the payment token while there are outstanding resale funds.
+    let new_token = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    client.propose_payment_token(&admin, &new_token);
+    env.ledger().set_sequence_number(100_000);
+
+    // The token change should be blocked due to outstanding resale funds.
+    let result = client.try_apply_payment_token(&admin);
+    assert_eq!(result, Err(Ok(Error::ResaleFundsOutstanding)));
+}
+
+/// ResaleFundsOutstanding allows payment token rotation after all bids are settled.
+#[test]
+fn resale_funds_outstanding_allows_token_change_after_settlement() {
+    let (env, client, token, token_asset, admin, organizer) = setup();
+    make_event(&env, &client, &organizer, 1);
+    let seller = Address::generate(&env);
+    let bidder = Address::generate(&env);
+    mint_tokens(&token_asset, &bidder, 1_000);
+    let ticket_id = auctioned_ticket(&env, &client, &organizer, &seller);
+
+    client.place_bid(&bidder, &ticket_id, &600);
+
+    // Settle the auction to clear outstanding funds.
+    env.ledger().set_timestamp(AUCTION_END);
+    client.settle_auction(&ticket_id);
+    assert_eq!(resale_funds_outstanding(&env, &client.address, &token.address), 0);
+
+    // Now the payment token change should succeed.
+    let new_token = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    client.propose_payment_token(&admin, &new_token);
+    env.ledger().set_sequence_number(100_000);
+    client.apply_payment_token(&admin);
+
+    assert_eq!(client.payment_token(), new_token);
 }
